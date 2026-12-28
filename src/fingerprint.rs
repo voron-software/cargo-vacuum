@@ -265,7 +265,7 @@ fn lookup_from_names(
             bail!(
                 "failed to determine fingerprint for toolchain {}: {}",
                 toolchain,
-                String::from_utf8_lossy(&err).to_string()
+                String::from_utf8_lossy(&err)
             );
         }
         toolchain_set.insert(hash_u64(&String::from_utf8_lossy(&out.stdout)));

@@ -1,101 +1,256 @@
-# Mostly copied from https://github.com/rust-lang/docs.rs/blob/master/.github/workflows/ci.yml
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  # Every base, so pull requests stacked on another pull request's branch are checked too.
+  pull_request:
+
+permissions: {}
+
+# One group per pull request, otherwise per commit: a newer push to a pull request cancels its stale run, while each
+# commit on main keeps a run of its own that a later push cannot drop from the queue, so every commit gets its CI OK.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
 
 jobs:
-  nightly-clippy:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@master
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: clippy
-
-      - name: restore build & cargo cache
-        uses: Swatinem/rust-cache@v1
-
-      - name: show warnings as check annotations on the PR
-        # rust.json is copied from https://github.com/hecrj/setup-rust-action/blob/master/.github/rust.json
-        run: echo "##[add-matcher].github/rust.json"
-
-      - run: cargo clippy --all-targets --all-features --color never
-
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: windows-latest
-            target: i686-pc-windows-msvc
-          - os: windows-latest
-            target: x86_64-pc-windows-gnu
-          - os: windows-latest
-            target: i686-pc-windows-gnu
-
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@master
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          target: ${{ matrix.target }}
-
-      - name: restore build & cargo cache
-        uses: Swatinem/rust-cache@v1
-
-      - name: show warnings as check annotations on the PR
-        run: echo "##[add-matcher].github/rust.json"
-
-      - name: Clippy
-        uses: actions-rs/cargo@v1
-        with:
-          command: clippy
-          args: --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test
-
-  test-cross:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@master
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-
-      - name: restore build & cargo cache
-        uses: Swatinem/rust-cache@v1
-
-      - name: show warnings as check annotations on the PR
-        run: echo "##[add-matcher].github/rust.json"
-
-      - name: Test cross-compile
-        uses: actions-rs/cargo@v1
-        env:
-          RUSTFLAGS: -Dwarnings
-        with:
-          command: check
-          args: --target x86_64-pc-windows-gnu --all-targets --locked
-
-  # This fails often and also doesn't take long to run. Put it in a separate job.
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
 
     steps:
-      - uses: actions/checkout@master
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-          components: rustfmt
+          components: rustfmt, clippy
 
-      - name: show warnings as check annotations on the PR
-        run: echo "##[add-matcher].github/rust.json"
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - uses: actions-rs/cargo@v1
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          command: fmt
-          args: -- --check
+          tool: cargo-deny
+
+      - name: Check advisories, bans, licenses, sources
+        run: cargo deny check advisories bans licenses sources
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  # The test jobs do without sccache: the builds that the tests run would inherit it and fill the cache with objects
+  # that are hardly ever hit again, because each build is in a new temporary directory.
+  test:
+    name: Test
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # The tests run cargo themselves and match its output as plain text.
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Test with coverage
+        run: cargo llvm-cov --all-features --workspace --locked --lcov --output-path lcov.info
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          fail_ci_if_error: false
+
+  # 1.99 is the last release whose cargo produces the old build-dir layout by default, and target directories made by
+  # such a cargo still have to be swept. The tests build their projects with the cargo that runs them, so this version
+  # is fixed: a newer one would test the new layout a second time.
+  test-old-layout:
+    name: Test (old build-dir layout)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: "1.99"
+      # The tests run cargo themselves and match its output as plain text.
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Deliberately not an action input: Renovate would bump that, and a grouped automerge could move this job to a
+      # cargo with the new layout unnoticed.
+      - run: rustup toolchain install 1.99 --profile minimal
+
+      # The tests also pass with a newer cargo, so nothing else would show that the old layout is no longer covered.
+      - name: Require cargo 1.99
+        run: |
+          version=$(cargo --version)
+          if [[ "$version" != "cargo 1.99."* ]]; then
+            echo "::error::expected cargo 1.99, got $version"
+            exit 1
+          fi
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
+  test-platforms:
+    name: Test (${{ matrix.os }})
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      # A failure on one platform says nothing about the other.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      # The tests run cargo themselves and match its output as plain text.
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
+  # The Windows leg of test-platforms builds for MSVC. This covers the GNU target, and lints the code as Windows
+  # compiles it.
+  windows-gnu:
+    name: Windows GNU check
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Run clippy for Windows
+        run: cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets --all-features --locked -- -D warnings
+
+  msrv:
+    name: MSRV (1.91)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # The floor in Cargo.toml's rust-version, which has to be raised here too. Set for the whole job so that rust-cache
+    # keys on this toolchain and not on the runner's default one.
+    env:
+      RUSTUP_TOOLCHAIN: "1.91"
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install 1.91 --profile minimal
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Object files from a 1.91 compile are not interchangeable with the other jobs' stable-toolchain ones.
+          prefix-key: v0-rust-msrv
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - run: cargo +1.91 check --all-targets --locked
+
+  # The one check for a ruleset to require. A skipped job counts as passed.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [lint, test, test-old-layout, test-platforms, windows-gnu, msrv]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Require every job above to have succeeded
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
+            echo "::error::at least one required job failed"
+            exit 1
+          fi
+          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::at least one required job was cancelled"
+            exit 1
+          fi

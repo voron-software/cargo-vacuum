@@ -8,7 +8,7 @@ mod common;
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File, FileTimes},
+    fs::{File, FileTimes},
     time::SystemTime,
 };
 
@@ -183,7 +183,7 @@ fn build_dir_outside_of_the_target_dir() {
 #[test]
 #[cfg(unix)]
 fn unreadable_unit_does_not_stop_the_sweep() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     let project = Project::built();
     let [dep] = project.units_of("dep").try_into().unwrap();

@@ -1,0 +1,5 @@
+{
+  extends: ['github>voron-software/.github:renovate.json5'],
+  // This repository is a fork, and Renovate's app ignores forks that do not opt in.
+  forkProcessing: 'enabled',
+}

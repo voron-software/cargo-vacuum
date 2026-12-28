@@ -1,0 +1,26 @@
+# The same policy as rafn's deny.toml. Options left out are at cargo-deny's defaults.
+
+[advisories]
+# Unmaintained crates fail only when this crate depends on them directly: a stale transitive dependency is not ours to
+# replace, and its upstream has to move first. The scope covers only unmaintained advisories; vulnerabilities fail at
+# any depth.
+unmaintained = "workspace"
+
+[licenses]
+# Exactly what the current dependency graph needs, not a general list of permissive licenses: anything else that shows
+# up on a dependency bump is a real question.
+#
+# MPL-2.0 is `colored`, through fern: weak, file-level copyleft that does not reach a program using it as a library.
+# Unicode-DFS-2016 is the data tables in `unicode-ident`, a build-time dependency of proc macros.
+allow = ["MIT", "Apache-2.0", "MPL-2.0", "Unicode-DFS-2016"]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
