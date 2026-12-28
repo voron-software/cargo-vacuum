@@ -31,7 +31,7 @@ mod tests {
         assert_eq!(format_bytes(1023), "1023.00 B");
         assert_eq!(format_bytes(500 * 1024 * 1024), "500.00 MiB");
 
-        // Assert that the human-size crate can parse the output from cargo-sweep
+        // Assert that the human-size crate can parse the output from cargo-vacuum
         assert_eq!("1.00 B".parse::<human_size::Size>().unwrap().to_bytes(), 1);
         assert_eq!(
             "1.00 KiB".parse::<human_size::Size>().unwrap().to_bytes(),

@@ -14,6 +14,7 @@ use walkdir::WalkDir;
 
 mod cli;
 mod fingerprint;
+mod layout;
 mod stamp;
 mod util;
 
@@ -57,15 +58,27 @@ fn setup_logging(verbosity_level: u8) {
         .unwrap();
 }
 
-/// Returns whether the given path to a Cargo.toml points to a real target directory.
-fn is_cargo_root(path: &Path) -> Option<PathBuf> {
-    if let Ok(metadata) = metadata(path) {
-        let out = Path::new(&metadata.target_directory).to_path_buf();
-        if out.exists() {
-            return Some(out);
-        }
-    }
-    None
+/// The existing directories that cargo writes the project's artifacts to.
+fn artifact_directories(metadata: &Metadata) -> Vec<PathBuf> {
+    // `build.build-dir` moves the intermediate artifacts, which are the ones we sweep, out of
+    // the target directory. That still has to be swept, for what was built before the change.
+    let target = metadata.target_directory.as_std_path();
+    let build = metadata.build_directory.as_deref().map(Path::new);
+
+    let directories: Vec<_> = std::iter::once(target)
+        .chain(build.filter(|build| *build != target))
+        .collect();
+    directories
+        .iter()
+        // Sweeping a directory includes everything below it.
+        .filter(|dir| {
+            !directories
+                .iter()
+                .any(|other| other != *dir && dir.starts_with(other))
+        })
+        .filter(|dir| dir.exists())
+        .map(|dir| dir.to_path_buf())
+        .collect()
 }
 
 /// is a `DirEntry` a unix stile hidden file, ie starts with `.`
@@ -100,8 +113,8 @@ fn find_cargo_projects(root: &Path, include_hidden: bool) -> Vec<PathBuf> {
             if entry.file_name() != "Cargo.toml" {
                 continue;
             }
-            if let Some(target_directory) = is_cargo_root(entry.path()) {
-                target_paths.insert(target_directory);
+            if let Ok(metadata) = metadata(entry.path()) {
+                target_paths.extend(artifact_directories(&metadata));
                 // Previously cargo-sweep skipped subdirectories here, but it is valid for
                 // subdirectories to contain cargo roots.
             }
@@ -161,12 +174,14 @@ fn main() -> anyhow::Result<()> {
                 "Failed to gather metadata for {:?}",
                 path.display()
             ))?;
-            let out = Path::new(&metadata.target_directory).to_path_buf();
-            if out.exists() {
-                return_paths.push(out);
-            } else {
-                warn!("Failed to clean {:?} as it does not exist.", out)
-            };
+            let directories = artifact_directories(&metadata);
+            if directories.is_empty() {
+                warn!(
+                    "Failed to clean {:?} as it does not exist.",
+                    metadata.target_directory
+                )
+            }
+            return_paths.extend(directories);
         }
         return_paths
     };

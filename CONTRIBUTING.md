@@ -1,6 +1,6 @@
 # Contributing
 
-`cargo-sweep` is a community tool with a single maintainer. I encourage pull requests and bug
+`cargo-vacuum` is a community tool with a single maintainer. I encourage pull requests and bug
 reports, but for my sanity, I will be opinionated about feature requests.
 
 To get started:

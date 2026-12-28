@@ -1,16 +1,8 @@
-⚠️⚠️ Warning: `cargo-sweep` is currently unmaintained. ⚠️⚠️
+# cargo-vacuum
 
-The project has issues and is lacking a dedicated maintainer to contribute and/or review contributions from others.
+`cargo-vacuum` is a Cargo subcommand for deleting old or unused build artifacts from `target/` without doing a full `cargo clean`.
 
-If you're looking for a simpler alternative, check [`cargo-clean-all`](https://github.com/dnlmlr/cargo-clean-all) or [`cargo-storage`](https://github.com/ranger-ross/cargo-storage).
-
-No handover is planned. If you want to keep working on it, fork it and publish it to crates.io under a new name (see [#153](https://github.com/holmgr/cargo-sweep/issues/153#issuecomment-7813618411)).
-
----
-
-# cargo-sweep
-
-`cargo-sweep` is a Cargo subcommand for deleting old or unused build artifacts from `target/` without doing a full `cargo clean`.
+It is a maintained fork of [`cargo-sweep`](https://github.com/holmgr/cargo-sweep), created by Viktor Holmgren, and adds support for the build directory layout that is the default since Cargo 1.100.
 
 It is useful when you want to:
 
@@ -20,7 +12,7 @@ It is useful when you want to:
 
 ## Why use it?
 
-`cargo clean` removes everything, `cargo-sweep` lets you clean more selectively.
+`cargo clean` removes everything, `cargo-vacuum` lets you clean more selectively.
 
 For example, you can remove artifacts:
 
@@ -28,16 +20,18 @@ For example, you can remove artifacts:
 - not built by currently installed toolchains
 - until a `target/` directory drops below a size limit
 
+If `build.build-dir` places the build directory outside of `target/`, both directories are cleaned.
+
 ## Install
 
 ```bash
-cargo install cargo-sweep
+cargo install cargo-vacuum
 ```
 
 After installation, use it as a Cargo subcommand:
 
 ```bash
-cargo sweep --help
+cargo vacuum --help
 ```
 
 ## Quick examples
@@ -45,43 +39,43 @@ cargo sweep --help
 Clean artifacts older than 30 days in the current project:
 
 ```bash
-cargo sweep --time 30
+cargo vacuum --time 30
 ```
 
 Preview what would be deleted:
 
 ```bash
-cargo sweep --dry-run --time 30
+cargo vacuum --dry-run --time 30
 ```
 
 Clean artifacts not built by currently installed Rust toolchains:
 
 ```bash
-cargo sweep --installed
+cargo vacuum --installed
 ```
 
-Keep only artifacts for specific toolchains:
+Keep only artifacts for specific toolchains, named exactly as `rustup toolchain list` prints them:
 
 ```bash
-cargo sweep --toolchains stable,nightly
+cargo vacuum --toolchains stable-x86_64-unknown-linux-gnu,nightly-x86_64-unknown-linux-gnu
 ```
 
 Shrink `target/` until it is below 10 GiB:
 
 ```bash
-cargo sweep --maxsize 10GiB
+cargo vacuum --maxsize 10GiB
 ```
 
 Clean everything in a specific project:
 
 ```bash
-cargo sweep --all path/to/project
+cargo vacuum --all path/to/project
 ```
 
-Recursively sweep all Cargo projects under a directory:
+Recursively clean all Cargo projects under a directory:
 
 ```bash
-cargo sweep --recursive --time 30 path/to/workspace-root
+cargo vacuum --recursive --time 30 path/to/workspace-root
 ```
 
 ## Timestamp workflow
@@ -89,33 +83,33 @@ cargo sweep --recursive --time 30 path/to/workspace-root
 If you want to keep only artifacts used after a certain point in time:
 
 ```bash
-cargo sweep --stamp
+cargo vacuum --stamp
 
 # run builds, tests, benches, etc.
 
-cargo sweep --file
+cargo vacuum --file
 ```
 
-This writes a timestamp marker, then later removes artifacts older than that marker.
+This writes a timestamp marker, `vacuum.timestamp`, then later removes artifacts older than that marker.
 
 ## Toolchain behavior
 
-In a `rustup` environment, `cargo-sweep` can identify artifacts from installed toolchains.
+In a `rustup` environment, `cargo-vacuum` can identify artifacts from installed toolchains.
 
-If `rustup` is unavailable, it falls back to invoking `rustc` directly.
+If `rustup` is unavailable, `--installed` falls back to invoking `rustc` directly.
 
 ## Help
 
 For full usage:
 
 ```bash
-cargo sweep --help
+cargo vacuum --help
 ```
 
 Standalone binary help:
 
 ```bash
-cargo-sweep --help
+cargo-vacuum --help
 ```
 
 ## Alternatives

@@ -1,11 +1,25 @@
 # Changelog
 
-All changes that are relevant to `cargo-sweep` users should be documented in this file.
+All changes that are relevant to `cargo-vacuum` users should be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## `0.9.0` - 2026-12-28
+
+First release of `cargo-vacuum`, a fork of [`cargo-sweep`](https://github.com/holmgr/cargo-sweep) `0.8.0`.
+Entries for `0.8.0` and earlier describe `cargo-sweep` releases.
+
+### Fixes
+
+- Support the build-dir layout that is the default since Cargo 1.100
+- Clean the build directory when `build.build-dir` places it outside of the target directory
+
+### Changes
+
+- Rename the crate and binary to `cargo-vacuum`, and the subcommand from `cargo sweep` to `cargo vacuum`
+- Rename the file used by `--stamp` and `--file` from `sweep.timestamp` to `vacuum.timestamp`; existing `sweep.timestamp` files are not read
+- Require Rust 1.91 to build
 
 ## [`0.8.0`](https://github.com/holmgr/cargo-sweep/compare/0.7.0...0.8.0)
 

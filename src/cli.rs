@@ -5,26 +5,26 @@ use std::path::PathBuf;
 const MEGABYTE: u64 = 1024 * 1024;
 
 pub fn parse() -> Args {
-    SweepArgs::parse().into_args()
+    VacuumArgs::parse().into_args()
 }
 
 #[derive(Parser)]
 #[command(version, about)]
-pub struct SweepArgs {
+pub struct VacuumArgs {
     #[command(subcommand)]
-    sweep: SweepCommand,
+    command: VacuumCommand,
 }
 
-impl SweepArgs {
+impl VacuumArgs {
     fn into_args(self) -> Args {
-        let SweepCommand::Sweep(args) = self.sweep;
+        let VacuumCommand::Vacuum(args) = self.command;
         args
     }
 }
 
 #[derive(clap::Subcommand)]
-pub enum SweepCommand {
-    Sweep(Args),
+pub enum VacuumCommand {
+    Vacuum(Args),
 }
 
 #[derive(Parser, Debug)]
@@ -142,45 +142,45 @@ mod tests {
     /// Test helper for splitting arguments and providing them to clap
     fn parse(command: &str) -> Result<Args, clap::Error> {
         let command_args = command.split_whitespace();
-        dbg!(SweepArgs::try_parse_from(command_args).map(SweepArgs::into_args))
+        dbg!(VacuumArgs::try_parse_from(command_args).map(VacuumArgs::into_args))
     }
 
     #[test]
     fn test_argparsing() {
         // Argument is required
-        assert!(parse("cargo sweep").is_err());
-        assert!(parse("cargo sweep --installed").is_ok());
-        assert!(parse("cargo sweep --file").is_ok());
-        assert!(parse("cargo sweep --stamp").is_ok());
-        assert!(parse("cargo sweep --all").is_ok());
-        assert!(parse("cargo sweep --time 30").is_ok());
-        assert!(parse("cargo sweep --toolchains SAMPLE_TEXT").is_ok());
-        assert!(parse("cargo sweep --maxsize 100").is_ok());
+        assert!(parse("cargo vacuum").is_err());
+        assert!(parse("cargo vacuum --installed").is_ok());
+        assert!(parse("cargo vacuum --file").is_ok());
+        assert!(parse("cargo vacuum --stamp").is_ok());
+        assert!(parse("cargo vacuum --all").is_ok());
+        assert!(parse("cargo vacuum --time 30").is_ok());
+        assert!(parse("cargo vacuum --toolchains SAMPLE_TEXT").is_ok());
+        assert!(parse("cargo vacuum --maxsize 100").is_ok());
 
-        assert!(parse("cargo-sweep sweep").is_err());
-        assert!(parse("cargo-sweep sweep --installed").is_ok());
-        assert!(parse("cargo-sweep sweep --file").is_ok());
-        assert!(parse("cargo-sweep sweep --stamp").is_ok());
-        assert!(parse("cargo-sweep sweep --all").is_ok());
-        assert!(parse("cargo-sweep sweep --time 30").is_ok());
-        assert!(parse("cargo-sweep sweep --toolchains SAMPLE_TEXT").is_ok());
-        assert!(parse("cargo-sweep sweep --maxsize 100").is_ok());
+        assert!(parse("cargo-vacuum vacuum").is_err());
+        assert!(parse("cargo-vacuum vacuum --installed").is_ok());
+        assert!(parse("cargo-vacuum vacuum --file").is_ok());
+        assert!(parse("cargo-vacuum vacuum --stamp").is_ok());
+        assert!(parse("cargo-vacuum vacuum --all").is_ok());
+        assert!(parse("cargo-vacuum vacuum --time 30").is_ok());
+        assert!(parse("cargo-vacuum vacuum --toolchains SAMPLE_TEXT").is_ok());
+        assert!(parse("cargo-vacuum vacuum --maxsize 100").is_ok());
 
         // Argument conflicts
-        assert!(parse("cargo sweep --installed --maxsize 100").is_err());
-        assert!(parse("cargo sweep --file --installed").is_err());
-        assert!(parse("cargo sweep --stamp --file").is_err());
-        assert!(parse("cargo sweep --time 30 --all").is_err());
-        assert!(parse("cargo sweep --time 30 --stamp").is_err());
-        assert!(parse("cargo sweep --toolchains SAMPLE_TEXT --time 30").is_err());
-        assert!(parse("cargo sweep --maxsize 100 --toolchains SAMPLE_TEXT").is_err());
+        assert!(parse("cargo vacuum --installed --maxsize 100").is_err());
+        assert!(parse("cargo vacuum --file --installed").is_err());
+        assert!(parse("cargo vacuum --stamp --file").is_err());
+        assert!(parse("cargo vacuum --time 30 --all").is_err());
+        assert!(parse("cargo vacuum --time 30 --stamp").is_err());
+        assert!(parse("cargo vacuum --toolchains SAMPLE_TEXT --time 30").is_err());
+        assert!(parse("cargo vacuum --maxsize 100 --toolchains SAMPLE_TEXT").is_err());
 
         // Test if comma separated list is parsed correctly
         let args = Args {
             toolchains: ["1", "2", "3"].map(ToString::to_string).to_vec(),
             ..Args::default()
         };
-        assert_eq!(args, parse("cargo sweep --toolchains 1,2,3").unwrap());
+        assert_eq!(args, parse("cargo vacuum --toolchains 1,2,3").unwrap());
     }
 
     #[test]
@@ -198,7 +198,7 @@ mod tests {
         ];
 
         for (input, expected_size) in test_data {
-            let input = format!("cargo-sweep sweep --maxsize {input}");
+            let input = format!("cargo-vacuum vacuum --maxsize {input}");
             let result = parse(&input).unwrap().criterion().unwrap();
 
             if result != Criterion::MaxSize(expected_size) {

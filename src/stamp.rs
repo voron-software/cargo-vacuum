@@ -21,7 +21,7 @@ impl Timestamp {
     /// Attempts to store the timestamp at the given directory.
     pub fn store(&self, target_dir: &Path) -> Result<(), Error> {
         let mut path = target_dir.to_path_buf();
-        path.push("sweep.timestamp");
+        path.push("vacuum.timestamp");
         let mut file = File::create(path)?;
         file.write_all(to_string(&self)?.as_bytes())?;
         Ok(())
@@ -32,7 +32,7 @@ impl Timestamp {
     /// On dry run, keep the timestamp file. Otherwise it is deleted.
     pub fn load(target_dir: &Path, dry_run: bool) -> Result<Timestamp, Error> {
         let mut path = target_dir.to_path_buf();
-        path.push("sweep.timestamp");
+        path.push("vacuum.timestamp");
         let mut file =
             File::open(&path).context(format!("failed to read stamp file {}", path.display()))?;
         let mut contents = String::new();
