@@ -21,6 +21,16 @@ pub enum Artifacts {
     Unit(BuildUnit),
 }
 
+impl Artifacts {
+    /// The dir cargo locks while it uses the artifacts.
+    pub fn profile_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Legacy { fingerprint_dir } => fingerprint_dir.parent(),
+            Self::Unit(unit) => unit.profile_dir(),
+        }
+    }
+}
+
 /// `<profile>/build/<package>/<hash>`, holds everything that belongs to one build unit.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(Default))]
@@ -56,6 +66,11 @@ impl BuildUnit {
     pub fn fingerprint_dir(&self) -> PathBuf {
         self.dir.join("fingerprint")
     }
+
+    /// The dir with `build` in it.
+    fn profile_dir(&self) -> Option<&Path> {
+        self.dir.ancestors().nth(3)
+    }
 }
 
 fn is_unit_hash(name: &OsStr) -> bool {
@@ -63,7 +78,6 @@ fn is_unit_hash(name: &OsStr) -> bool {
         .is_some_and(|name| name.len() == 16 && name.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Lazy, because sweeping one item can remove dirs that would otherwise be visited later.
 pub fn find_artifacts(dir: &Path) -> impl Iterator<Item = Artifacts> {
     let mut entries = WalkDir::new(dir).min_depth(1).into_iter();
     std::iter::from_fn(move || loop {
@@ -135,6 +149,16 @@ mod tests {
                 unit(format!("wasm32-unknown-unknown/release/build/foo/{HASH}")),
             ]
         );
+    }
+
+    #[test]
+    fn profile_dir_is_the_one_cargo_locks() {
+        for artifacts in [
+            legacy("target/debug/.fingerprint"),
+            unit(format!("target/debug/build/foo/{HASH}")),
+        ] {
+            assert_eq!(artifacts.profile_dir(), Some(Path::new("target/debug")));
+        }
     }
 
     #[test]

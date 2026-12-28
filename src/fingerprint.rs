@@ -1,22 +1,20 @@
 #![allow(deprecated)]
 use anyhow::{bail, Context, Error};
-use log::trace;
-use log::{debug, info, warn};
+use log::{debug, info, trace, warn};
 use rustc_stable_hash::StableSipHasher128 as StableHasher;
 use serde_derive::Deserialize;
 use serde_json::from_str;
 use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, remove_dir, remove_dir_all, remove_file, File},
+    collections::HashSet,
+    fs::{self, File, FileTimes},
     hash::{Hash, Hasher, SipHasher},
-    io::prelude::*,
-    path::{Path, PathBuf},
+    io::{self, prelude::*},
+    path::Path,
     process::Command,
     time::{Duration, SystemTime},
 };
-use walkdir::WalkDir;
 
-use crate::layout::{find_artifacts, Artifacts, BuildUnit};
+use crate::rules::Toolchains;
 
 /// This has to match the way Cargo hashes a rustc version.
 /// As such it is copied from Cargos code.
@@ -40,7 +38,7 @@ struct Fingerprint {
 
 /// the files and folder tracked by fingerprint have the form `({prefix}-)?{name}-{16 char hex hash}(.{extension})?`
 /// this returns `Some({hex hash})` if it is of that form and `None` otherwise.
-fn hash_from_path_name(filename: &str) -> Option<&str> {
+pub fn hash_from_path_name(filename: &str) -> Option<&str> {
     // maybe just use regex
     let name = filename.split('.').next().unwrap();
     let hash = name.rsplit('-').next().unwrap();
@@ -60,6 +58,34 @@ fn hash_from_path_name(filename: &str) -> Option<&str> {
     Some(hash)
 }
 
+/// The access time tells when cargo last used the artifact. If looking at it changed that, a
+/// sweep by toolchain would make everything look recently used to the next sweep by age.
+///
+/// Restoring the time works on every OS. `O_NOATIME` would avoid the update in the first place,
+/// but only on Linux, not on every filesystem, and only where restoring is permitted as well.
+fn read_keeping_access_time(path: &Path) -> io::Result<String> {
+    let mut file = File::options()
+        .read(true)
+        // Windows only lets handles with write access change the times.
+        .write(cfg!(windows))
+        .open(path)
+        .or_else(|_| File::open(path))?;
+    let accessed = file.metadata()?.accessed();
+
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+
+    // Most of the time there is nothing to do, because of mount options like `relatime`.
+    if let (Ok(before), Ok(after)) = (accessed, file.metadata()?.accessed()) {
+        if before != after {
+            if let Err(e) = file.set_times(FileTimes::new().set_accessed(before)) {
+                debug!("Failed to restore the access time: {path:?} {e}");
+            }
+        }
+    }
+    Ok(contents)
+}
+
 impl Fingerprint {
     /// Attempts to load the the Fingerprint data for a given fingerprint directory.
     fn load(fingerprint_dir: &Path) -> Result<Self, Error> {
@@ -67,10 +93,7 @@ impl Fingerprint {
             let path = entry?.path();
             if let Some(ext) = path.extension() {
                 if ext == "json" {
-                    let mut file = File::open(&path)?;
-                    let mut contents = String::new();
-                    file.read_to_string(&mut contents)?;
-                    if let Ok(fing) = from_str(&contents) {
+                    if let Ok(fing) = from_str(&read_keeping_access_time(&path)?) {
                         return Ok(fing);
                     }
                 }
@@ -80,7 +103,7 @@ impl Fingerprint {
     }
 }
 
-fn load_all_fingerprints_built_with(
+pub fn load_all_fingerprints_built_with(
     fingerprint_dir: &Path,
     installed_rustc: &HashSet<u64>,
 ) -> Result<HashSet<String>, Error> {
@@ -93,14 +116,10 @@ fn load_all_fingerprints_built_with(
     let mut keep = HashSet::new();
     for entry in fs::read_dir(fingerprint_dir)? {
         let path = entry?.path();
-        if path.is_dir() {
-            let f = Fingerprint::load(&path).map(|f| installed_rustc.contains(&f.rustc));
-            // we default to keeping, as there are files that dont have the data we need.
-            if f.unwrap_or(true) {
-                let name = path.file_name().unwrap().to_string_lossy();
-                if let Some(hash) = hash_from_path_name(&name) {
-                    keep.insert(hash.to_string());
-                }
+        if path.is_dir() && built_with_any_of(&path, installed_rustc) {
+            let name = path.file_name().unwrap().to_string_lossy();
+            if let Some(hash) = hash_from_path_name(&name) {
+                keep.insert(hash.to_string());
             }
         }
     }
@@ -110,7 +129,7 @@ fn load_all_fingerprints_built_with(
 
 /// `now` has to be the same for everything that gets compared. Otherwise the time it takes to
 /// look at the artifacts changes their order, and a dry run can differ from the actual run.
-fn last_used_time(fingerprint_dir: &Path, now: SystemTime) -> Result<Duration, Error> {
+pub fn last_used_time(fingerprint_dir: &Path, now: SystemTime) -> Result<Duration, Error> {
     let mut best = Duration::from_secs(3_155_760_000); // 100 years!
     for entry in fs::read_dir(fingerprint_dir)? {
         let accessed = now
@@ -123,7 +142,7 @@ fn last_used_time(fingerprint_dir: &Path, now: SystemTime) -> Result<Duration, E
     Ok(best)
 }
 
-fn load_all_fingerprints_by_time(
+pub fn load_all_fingerprints_by_time(
     fingerprint_dir: &Path,
     now: SystemTime,
 ) -> Result<Vec<(Duration, String)>, Error> {
@@ -149,7 +168,7 @@ fn load_all_fingerprints_by_time(
     Ok(keep)
 }
 
-fn load_all_fingerprints_newer_than(
+pub fn load_all_fingerprints_newer_than(
     fingerprint_dir: &Path,
     keep_duration: &Duration,
     now: SystemTime,
@@ -174,162 +193,10 @@ fn load_all_fingerprints_newer_than(
     Ok(keep)
 }
 
-fn total_disk_space_dir(dir: &Path) -> u64 {
-    WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|metadata| metadata.is_file())
-        .fold(0, |acc, m| acc + m.len())
-}
-
-fn total_disk_space_by_hash_in_a_dir(
-    dir: &Path,
-    disk_space: &mut HashMap<String, u64>,
-) -> Result<(), Error> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        let path = entry.path();
-        let name = path
-            .file_name()
-            .expect("folders in a directory don't have a name!?")
-            .to_string_lossy();
-
-        if let Some(hash) = hash_from_path_name(&name) {
-            *disk_space.entry(hash.to_owned()).or_default() += if path.is_file() {
-                metadata.len()
-            } else if path.is_dir() {
-                total_disk_space_dir(&path)
-            } else {
-                panic!("what type is it!")
-            };
-        }
-    }
-    Ok(())
-}
-
-fn remove_not_matching_in_a_dir(
-    dir: &Path,
-    keep: &HashSet<String>,
-    dry_run: bool,
-) -> Result<u64, Error> {
-    let mut total_disk_space = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        let path = entry.path();
-        let name = path
-            .file_name()
-            .expect("folders in a directory don't have a name!?")
-            .to_string_lossy();
-        if let Some(hash) = hash_from_path_name(&name) {
-            if !keep.contains(hash) {
-                if path.is_file() {
-                    total_disk_space += metadata.len();
-                    if !dry_run {
-                        match remove_file(&path) {
-                            Ok(_) => debug!("Successfully removed: {:?}", &path),
-                            Err(e) => warn!("Failed to remove: {:?} {}", &path, e),
-                        };
-                    } else {
-                        debug!("Would remove: {:?}", &path);
-                    }
-                } else if path.is_dir() {
-                    total_disk_space += total_disk_space_dir(&path);
-                    if !dry_run {
-                        match remove_dir_all(&path) {
-                            Ok(_) => debug!("Successfully removed: {:?}", &path),
-                            Err(e) => warn!("Failed to remove: {:?} {}", &path, e),
-                        };
-                    } else {
-                        debug!("Would remove: {:?}", &path);
-                    }
-                }
-            }
-        }
-    }
-    Ok(total_disk_space)
-}
-
-fn total_disk_space_in_a_profile(dir: &Path) -> Result<HashMap<String, u64>, Error> {
-    debug!("Sizing: {:?} with total_disk_space_in_a_profile", dir);
-    let mut total_disk_space = HashMap::new();
-    total_disk_space_by_hash_in_a_dir(&dir.join(".fingerprint"), &mut total_disk_space)?;
-    total_disk_space_by_hash_in_a_dir(&dir.join("build"), &mut total_disk_space)?;
-    total_disk_space_by_hash_in_a_dir(&dir.join("deps"), &mut total_disk_space)?;
-    // examples is just final artifacts not tracked by fingerprint so skip that one.
-    // incremental is not tracked by fingerprint so skip that one.
-    // `native` isn't generated by cargo since 1.37.0
-    let native_dir = dir.join("native");
-    if native_dir.exists() {
-        total_disk_space_by_hash_in_a_dir(&native_dir, &mut total_disk_space)?;
-    }
-    total_disk_space_by_hash_in_a_dir(dir, &mut total_disk_space)?;
-    Ok(total_disk_space)
-}
-
-fn remove_not_built_with_in_a_profile(
-    dir: &Path,
-    keep: &HashSet<String>,
-    dry_run: bool,
-) -> Result<u64, Error> {
-    debug!(
-        "cleaning: {:?} with remove_not_built_with_in_a_profile",
-        dir
-    );
-    let mut total_disk_space = 0;
-    total_disk_space += remove_not_matching_in_a_dir(&dir.join("build"), keep, dry_run)?;
-    total_disk_space += remove_not_matching_in_a_dir(&dir.join("deps"), keep, dry_run)?;
-    // examples is just final artifacts not tracked by fingerprint so skip that one.
-    // incremental is not tracked by fingerprint so skip that one.
-    // `native` isn't generated by cargo since 1.37.0
-    let native_dir = dir.join("native");
-    if native_dir.exists() {
-        total_disk_space += remove_not_matching_in_a_dir(&native_dir, keep, dry_run)?;
-    }
-    total_disk_space += remove_not_matching_in_a_dir(dir, keep, dry_run)?;
-    total_disk_space += remove_not_matching_in_a_dir(&dir.join(".fingerprint"), keep, dry_run)?;
-    Ok(total_disk_space)
-}
-
-/// Returns the amount of disk space that was, or in a dry run would be, freed.
-fn remove_unit(unit: &BuildUnit, dry_run: bool) -> u64 {
-    let dir = unit.dir();
-    let size = total_disk_space_dir(dir);
-    if dry_run {
-        debug!("Would remove: {:?}", dir);
-        return size;
-    }
-    match remove_dir_all(dir) {
-        Ok(()) => {
-            debug!("Successfully removed: {:?}", dir);
-            // Don't leave an empty dir behind for every package that is no longer used. This
-            // fails if the package has other units, which is what we want.
-            if let Some(package_dir) = dir.parent() {
-                let _ = remove_dir(package_dir);
-            }
-            size
-        }
-        Err(e) => {
-            warn!("Failed to remove: {:?} {}", dir, e);
-            size.saturating_sub(total_disk_space_dir(dir))
-        }
-    }
-}
-
-/// `None` if it can't be determined, for example because a concurrent build changes the unit.
-/// Units are independent of each other, so that is no reason not to sweep the others.
-fn unit_last_used(unit: &BuildUnit, now: SystemTime) -> Option<Duration> {
-    last_used_time(&unit.fingerprint_dir(), now)
-        .map_err(|e| warn!("Skipping unreadable unit: {:?} {}", unit.dir(), e))
-        .ok()
-}
-
-fn unit_built_with(unit: &BuildUnit, rustc_hashes: &HashSet<u64>) -> bool {
-    Fingerprint::load(&unit.fingerprint_dir())
+/// `true` if it can't be determined, as there are files that don't have the data we need.
+pub fn built_with_any_of(fingerprint_dir: &Path, rustc_hashes: &HashSet<u64>) -> bool {
+    Fingerprint::load(fingerprint_dir)
         .map(|f| rustc_hashes.contains(&f.rustc))
-        // we default to keeping, as there are files that dont have the data we need.
         .unwrap_or(true)
 }
 
@@ -427,8 +294,8 @@ fn rustup_toolchain_list() -> Option<Vec<String>> {
     }
 }
 
-pub fn hash_toolchains(rust_versions: Option<&Vec<String>>) -> Result<HashSet<u64>, Error> {
-    let hashed_versions = if let Some(versions) = rust_versions {
+pub fn hash_toolchains(toolchains: &Toolchains) -> Result<HashSet<u64>, Error> {
+    let hashed_versions = if let Toolchains::Named(versions) = toolchains {
         info!("Using specified installed toolchains: {:?}", versions);
 
         // Validate that the CLI provided toolchains exist
@@ -468,239 +335,34 @@ pub fn hash_toolchains(rust_versions: Option<&Vec<String>>) -> Result<HashSet<u6
     Ok(hashed_versions)
 }
 
-pub fn remove_not_built_with(
-    dir: &Path,
-    hashed_rust_version_to_keep: &HashSet<u64>,
-    dry_run: bool,
-) -> Result<u64, Error> {
-    debug!("cleaning: {:?} with remove_not_built_with", dir);
-    let mut total_disk_space = 0;
-    for artifacts in find_artifacts(dir) {
-        total_disk_space += match artifacts {
-            Artifacts::Legacy { fingerprint_dir } => {
-                let keep = load_all_fingerprints_built_with(
-                    &fingerprint_dir,
-                    hashed_rust_version_to_keep,
-                )?;
-                remove_not_built_with_in_a_profile(
-                    fingerprint_dir.parent().unwrap(),
-                    &keep,
-                    dry_run,
-                )?
-            }
-            Artifacts::Unit(unit) if unit_built_with(&unit, hashed_rust_version_to_keep) => 0,
-            Artifacts::Unit(unit) => remove_unit(&unit, dry_run),
-        };
-    }
-    Ok(total_disk_space)
-}
-
-/// Attempts to sweep the cargo project located at the given path,
-/// keeping only files which have been accessed within the given duration.
-/// Dry specifies if files should actually be removed or not.
-/// Returns a list of the deleted file/dir paths.
-pub fn remove_older_than(
-    path: &Path,
-    keep_duration: &Duration,
-    dry_run: bool,
-) -> Result<u64, Error> {
-    debug!("cleaning: {:?} with remove_older_than", path);
-    let now = SystemTime::now();
-    let mut total_disk_space = 0;
-
-    for artifacts in find_artifacts(path) {
-        total_disk_space += match artifacts {
-            Artifacts::Legacy { fingerprint_dir } => {
-                let keep = load_all_fingerprints_newer_than(&fingerprint_dir, keep_duration, now)?;
-                remove_not_built_with_in_a_profile(
-                    fingerprint_dir.parent().unwrap(),
-                    &keep,
-                    dry_run,
-                )?
-            }
-            Artifacts::Unit(unit) => match unit_last_used(&unit, now) {
-                Some(last_used) if last_used >= *keep_duration => remove_unit(&unit, dry_run),
-                _ => 0,
-            },
-        };
-    }
-
-    Ok(total_disk_space)
-}
-
-/// Something `--maxsize` can remove.
-// Sorts from recently used to old, because `last_used` is the first field.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Candidate {
-    last_used: Duration,
-    size: u64,
-    source: Source,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Source {
-    Legacy {
-        fingerprint_dir: PathBuf,
-        hash: String,
-    },
-    Unit(BuildUnit),
-}
-
-/// Splits into what to remove and what to keep, both with the oldest first.
-fn select_oldest(
-    mut candidates: Vec<Candidate>,
-    size_to_remove: u64,
-) -> (Vec<Candidate>, Vec<Candidate>) {
-    candidates.sort_unstable_by(|a, b| b.cmp(a));
-
-    let mut removed = 0;
-    candidates.into_iter().partition(|candidate| {
-        let remove = match candidate.source {
-            // Stops short of the target size and goes on with newer, smaller artifacts. That
-            // is how cargo-sweep has always treated this layout.
-            Source::Legacy { .. } => removed + candidate.size < size_to_remove,
-            Source::Unit(_) => removed < size_to_remove,
-        };
-        if remove {
-            removed += candidate.size;
-        }
-        remove
-    })
-}
-
-pub fn remove_older_until_fits(path: &Path, target_size: u64, dry_run: bool) -> Result<u64, Error> {
-    debug!("cleaning: {:?} with remove_older_until_fits", path);
-    let starting_size = total_disk_space_dir(path);
-    if starting_size <= target_size {
-        // already below target
-        return Ok(0);
-    }
-    let size_to_remove = starting_size - target_size;
-    debug!("size_to_remove: {:?}", size_to_remove);
-
-    let now = SystemTime::now();
-    let mut candidates: Vec<Candidate> = vec![];
-    // Keeps track of what needs to be kept per legacy fingerprint dir. Starts with keeping
-    // nothing, so that files without a fingerprint get removed too.
-    let mut keep_legacy: HashMap<PathBuf, HashSet<String>> = HashMap::new();
-
-    for artifacts in find_artifacts(path) {
-        match artifacts {
-            Artifacts::Legacy { fingerprint_dir } => {
-                let sizes = total_disk_space_in_a_profile(fingerprint_dir.parent().unwrap())?;
-                for (last_used, hash) in load_all_fingerprints_by_time(&fingerprint_dir, now)? {
-                    candidates.push(Candidate {
-                        last_used,
-                        size: *(sizes.get(&hash).unwrap_or(&0)),
-                        source: Source::Legacy {
-                            fingerprint_dir: fingerprint_dir.clone(),
-                            hash,
-                        },
-                    });
-                }
-                keep_legacy.insert(fingerprint_dir, HashSet::new());
-            }
-            Artifacts::Unit(unit) => {
-                if let Some(last_used) = unit_last_used(&unit, now) {
-                    candidates.push(Candidate {
-                        last_used,
-                        size: total_disk_space_dir(unit.dir()),
-                        source: Source::Unit(unit),
-                    });
-                }
-            }
-        }
-    }
-
-    let (remove, keep) = select_oldest(candidates, size_to_remove);
-
-    if let Some(oldest_kept) = keep.first() {
-        // TODO: consider formatting better for printing
-        info!("Removing older than: {:?}", oldest_kept.last_used);
-    }
-
-    for candidate in keep {
-        if let Source::Legacy {
-            fingerprint_dir,
-            hash,
-        } = candidate.source
-        {
-            keep_legacy.entry(fingerprint_dir).or_default().insert(hash);
-        }
-    }
-
-    let mut total_disk_space = 0;
-
-    for (fingerprint_dir, keep) in keep_legacy {
-        total_disk_space +=
-            remove_not_built_with_in_a_profile(fingerprint_dir.parent().unwrap(), &keep, dry_run)?;
-    }
-    for candidate in remove {
-        if let Source::Unit(unit) = candidate.source {
-            total_disk_space += remove_unit(&unit, dry_run);
-        }
-    }
-
-    Ok(total_disk_space)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{is_custom_toolchain, select_oldest, Candidate, Source};
-    use crate::layout::BuildUnit;
-    use pretty_assertions::assert_eq;
-    use std::time::Duration;
-
-    /// Ages and sizes of what gets removed
-    fn removed(
-        source: impl Fn() -> Source,
-        candidates: &[(u64, u64)],
-        size_to_remove: u64,
-    ) -> Vec<(u64, u64)> {
-        let candidates = candidates
-            .iter()
-            .map(|&(age, size)| Candidate {
-                last_used: Duration::from_secs(age),
-                size,
-                source: source(),
-            })
-            .collect();
-        let (remove, _keep) = select_oldest(candidates, size_to_remove);
-        remove
-            .iter()
-            .map(|c| (c.last_used.as_secs(), c.size))
-            .collect()
-    }
+    use super::*;
+    use std::fs::FileTimes;
+    use tempfile::tempdir;
 
     #[test]
-    fn test_select_oldest_units() {
-        let unit = || Source::Unit(BuildUnit::default());
-        let candidates = [(1, 10), (3, 50), (2, 40)];
-
-        assert_eq!(removed(unit, &candidates, 0), []);
-        assert_eq!(removed(unit, &candidates, 1), [(3, 50)]);
-        assert_eq!(removed(unit, &candidates, 50), [(3, 50)]);
-        assert_eq!(removed(unit, &candidates, 51), [(3, 50), (2, 40)]);
-        assert_eq!(
-            removed(unit, &candidates, 1000),
-            [(3, 50), (2, 40), (1, 10)]
-        );
-    }
-
-    #[test]
-    fn test_select_oldest_legacy() {
-        let legacy = || Source::Legacy {
-            fingerprint_dir: ".fingerprint".into(),
-            hash: "0123456789abcdef".into(),
+    fn test_read_keeping_access_time() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lib-foo.json");
+        fs::write(&path, "{}").unwrap();
+        // Older than a day, so that `relatime` does not hide the problem.
+        let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+        let times = || {
+            let metadata = fs::metadata(&path).unwrap();
+            (metadata.accessed().unwrap(), metadata.modified().unwrap())
         };
-        let candidates = [(1, 10), (3, 50), (2, 40)];
+        let before = times();
 
-        assert_eq!(removed(legacy, &candidates, 50), [(2, 40)]);
-        assert_eq!(removed(legacy, &candidates, 51), [(3, 50)]);
-        assert_eq!(
-            removed(legacy, &candidates, 1000),
-            [(3, 50), (2, 40), (1, 10)]
-        );
+        assert_eq!(read_keeping_access_time(&path).unwrap(), "{}");
+
+        assert_eq!(times(), before);
     }
 
     #[test]

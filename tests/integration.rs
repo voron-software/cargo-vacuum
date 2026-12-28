@@ -369,7 +369,11 @@ fn path() -> TestResult {
 
 #[test]
 fn usage() -> TestResult {
-    trycmd::TestCases::new().case("tests/*.trycmd");
+    trycmd::TestCases::new()
+        // Trycmd can't find it itself in the build-dir layout of cargo 1.100, and then ignores
+        // all cases.
+        .register_bin("cargo-vacuum", cargo_bin("cargo-vacuum").as_path())
+        .case("tests/*.trycmd");
     Ok(())
 }
 
