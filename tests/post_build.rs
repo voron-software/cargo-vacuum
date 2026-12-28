@@ -280,9 +280,12 @@ mod lock {
                 let project = Project::built();
                 project.cargo(&["build", "--release"]);
                 let debug = files(&project.target().join("debug"));
+                // Like cargo does it. Windows can't lock a file that is only open for appending.
                 let held = File::options()
+                    .read(true)
+                    .write(true)
                     .create(true)
-                    .append(true)
+                    .truncate(false)
                     .open(project.target().join("debug").join(name))
                     .unwrap();
                 lock(&held).unwrap();
@@ -300,7 +303,8 @@ mod lock {
                 }
                 assert!(units(&project.target().join("release")).is_empty());
 
-                drop(held);
+                // Windows may take a while to release the lock if the file is just closed.
+                held.unlock().unwrap();
                 assert!(!project.vacuum(&["--all"], &[]).contains(SKIPPED));
                 assert!(units(&project.target()).is_empty());
             }

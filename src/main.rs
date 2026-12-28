@@ -201,7 +201,7 @@ fn missing_rules() -> String {
 fn configured_rules(project: Metadata) -> anyhow::Result<(Metadata, Rules)> {
     let rules = Rules::from_metadata(&project)?
         .with_context(missing_rules)
-        .with_context(|| format!("no rules for {:?}", project.workspace_root))?;
+        .with_context(|| format!("no rules for \"{}\"", project.workspace_root))?;
     Ok((project, rules))
 }
 
@@ -236,7 +236,7 @@ fn drop_unconfigured(projects: Vec<Metadata>) -> anyhow::Result<Vec<Metadata>> {
         if Rules::from_metadata(&project)?.is_some() {
             configured.push(project);
         } else {
-            info!("No rules, skipped: {:?}", project.workspace_root);
+            info!("No rules, skipped: \"{}\"", project.workspace_root);
         }
     }
     if configured.is_empty() {
@@ -302,15 +302,16 @@ fn sweep_targets(targets: &[Target], mode: Mode, failure_level: Level) {
         match sweep(directory, criteria, mode) {
             Ok(cleaned_amount) => {
                 info!(
-                    "{action}: {} from {directory:?}",
-                    format_bytes_or_nothing(cleaned_amount)
+                    "{action}: {} from \"{}\"",
+                    format_bytes_or_nothing(cleaned_amount),
+                    directory.display()
                 );
                 total_cleaned += cleaned_amount;
             }
             Err(e) => log!(
                 failure_level,
                 "{:?}",
-                e.context(format!("Failed to clean {directory:?}"))
+                e.context(format!("Failed to clean \"{}\"", directory.display()))
             ),
         }
     }
@@ -341,7 +342,7 @@ fn store_timestamp(paths: Vec<PathBuf>) -> anyhow::Result<()> {
 fn warn_if_never_built(project: &Metadata) {
     if artifact_directories(project).is_empty() {
         warn!(
-            "Failed to clean {:?} as it does not exist.",
+            "Failed to clean \"{}\" as it does not exist.",
             project.target_directory
         );
     }
@@ -372,7 +373,7 @@ fn sweep_projects(projects: Projects, criterion: Criterion, mode: Mode) -> anyho
                 .iter()
                 .map(|path| {
                     metadata(path).context(format!(
-                        "Failed to gather metadata for {:?}",
+                        "Failed to gather metadata for \"{}\"",
                         path.display()
                     ))
                 })
@@ -413,7 +414,7 @@ fn run_cargo(args: &[OsString]) -> anyhow::Result<ExitStatus> {
     Command::new(&cargo)
         .args(args)
         .status()
-        .with_context(|| format!("failed to run {cargo:?}"))
+        .with_context(|| format!("failed to run \"{}\"", cargo.display()))
 }
 
 fn main() -> anyhow::Result<()> {

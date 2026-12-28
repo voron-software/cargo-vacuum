@@ -95,8 +95,11 @@ fn lock_profiles(profiles: Profiles) -> (Profiles, Vec<ProfileLock>, u64) {
                 locked.insert(dir, artifacts);
                 continue;
             }
-            Ok(TryLock::InUse) => warn!("build in progress, skipped: {dir:?}"),
-            Err(e) => warn!("Skipped, because it can't be locked: {dir:?} {e:#}"),
+            Ok(TryLock::InUse) => warn!("build in progress, skipped: \"{}\"", dir.display()),
+            Err(e) => warn!(
+                "Skipped, because it can't be locked: \"{}\" {e:#}",
+                dir.display()
+            ),
         }
         excluded_size += total_disk_space_dir(&dir);
     }
@@ -349,7 +352,7 @@ fn remove(path: &Path, size: u64, mode: Mode) -> u64 {
         // Removed together with a dir that it was in, which is where its size was counted.
         Err(e) if e.kind() == ErrorKind::NotFound && path.symlink_metadata().is_err() => 0,
         Err(e) => {
-            warn!("Failed to remove: {:?} {}", path, e);
+            warn!("Failed to remove: \"{}\" {e}", path.display());
             size.saturating_sub(total_disk_space_dir(path))
         }
     }
@@ -359,7 +362,7 @@ fn remove(path: &Path, size: u64, mode: Mode) -> u64 {
 /// Units are independent of each other, so that is no reason not to sweep the others.
 fn unit_last_used(unit: &BuildUnit, now: SystemTime) -> Option<Duration> {
     last_used_time(&unit.fingerprint_dir(), now)
-        .map_err(|e| warn!("Skipping unreadable unit: {:?} {}", unit.dir(), e))
+        .map_err(|e| warn!("Skipping unreadable unit: \"{}\" {e}", unit.dir().display()))
         .ok()
 }
 

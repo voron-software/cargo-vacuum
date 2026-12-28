@@ -23,7 +23,19 @@ const LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
 /// Keeps cargo from using the profile dir until it is dropped.
 #[derive(Debug)]
 pub struct ProfileLock {
-    _files: Vec<File>,
+    files: Vec<File>,
+}
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        for file in &self.files {
+            // Closing the file is enough on Unix, but Windows may take a while to release the
+            // lock then, and a waiting build or our next sweep should not notice.
+            if let Err(e) = file.unlock() {
+                debug!("Failed to unlock: {e}");
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -35,26 +47,29 @@ pub enum TryLock {
 /// Does not wait for the lock. Neither creates lock files: cargo leaves them out where locking
 /// is unreliable, like on NFS, where even an attempt to lock can block forever.
 pub fn try_lock_profile(profile_dir: &Path) -> Result<TryLock> {
-    let mut files = vec![];
+    let mut lock = ProfileLock { files: vec![] };
     for name in LOCK_FILES {
         let path = profile_dir.join(name);
+        // Reading is enough for an exclusive lock, on Windows too.
         let file = match File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(e).with_context(|| format!("failed to open {path:?}")),
+            Err(e) => {
+                return Err(e).with_context(|| format!("failed to open \"{}\"", path.display()))
+            }
         };
         // This is what cargo itself uses, so both see each other's locks on every OS.
         match file.try_lock() {
-            Ok(()) => files.push(file),
+            Ok(()) => lock.files.push(file),
             Err(TryLockError::WouldBlock) => return Ok(TryLock::InUse),
             // Cargo goes on without a lock in this case, so there is nothing to respect.
             Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
                 debug!("Locking is not supported: {path:?}");
             }
             Err(TryLockError::Error(e)) => {
-                return Err(e).with_context(|| format!("failed to lock {path:?}"))
+                return Err(e).with_context(|| format!("failed to lock \"{}\"", path.display()))
             }
         }
     }
-    Ok(TryLock::Locked(ProfileLock { _files: files }))
+    Ok(TryLock::Locked(lock))
 }
