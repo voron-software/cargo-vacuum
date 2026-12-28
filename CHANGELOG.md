@@ -1,11 +1,33 @@
 # Changelog
 
-All changes that are relevant to `cargo-sweep` users should be documented in this file.
+All changes that are relevant to `cargo-vacuum` users should be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## `0.9.0` - 2026-12-28
+
+First release of `cargo-vacuum`, a fork of [`cargo-sweep`](https://github.com/holmgr/cargo-sweep) `0.8.0`.
+Entries for `0.8.0` and earlier describe `cargo-sweep` releases.
+
+### Features
+
+- Read rules from `[workspace.metadata.vacuum]` or `[package.metadata.vacuum]` in `Cargo.toml` if no criterion is given on the command line; several rules can be combined
+- Add `cargo vacuum run -- <cargo args>`, which runs a cargo command and then cleans the current project
+
+### Fixes
+
+- Don't make artifacts look recently used by reading their fingerprints; `--installed` and `--toolchains` kept a later `--time` or `--maxsize` from recognizing old artifacts
+- Skip profiles that are locked by a running build, and lock those that are being cleaned
+- Support the build-dir layout that is the default since Cargo 1.100
+- Clean the build directory when `build.build-dir` places it outside of the target directory
+
+### Changes
+
+- Rename the crate and binary to `cargo-vacuum`, and the subcommand from `cargo sweep` to `cargo vacuum`
+- Rename the file used by `--stamp` and `--file` from `sweep.timestamp` to `vacuum.timestamp`; existing `sweep.timestamp` files are not read
+- Require Rust 1.91 to build
+- Exit with code 2 instead of 1 if the value of `--maxsize` is invalid, and with 1 instead of 2 if there is no criterion
 
 ## [`0.8.0`](https://github.com/holmgr/cargo-sweep/compare/0.7.0...0.8.0)
 

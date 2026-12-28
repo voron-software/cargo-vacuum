@@ -1,12 +1,12 @@
 ```console
-$ cargo-sweep -h
+$ cargo-vacuum -h
 A tool for cleaning unused build files created by Cargo
 
-Usage: cargo-sweep[EXE] <COMMAND>
+Usage: cargo-vacuum[EXE] <COMMAND>
 
 Commands:
-  sweep  A tool for cleaning unused build files created by Cargo
-  help   Print this message or the help of the given subcommand(s)
+  vacuum  A tool for cleaning unused build files created by Cargo
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help

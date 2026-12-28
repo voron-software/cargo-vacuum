@@ -1,0 +1,17 @@
+```console
+$ cargo-vacuum vacuum run --help
+Run a cargo command, then sweep the current project
+
+Exits with the code of the command, whether or not the sweep succeeds. Give the options for the sweep before `run`. To sweep a directory called `run`, pass it as `./run`.
+
+Usage: cargo-vacuum[EXE] vacuum run -- <CARGO_ARGS>...
+
+Arguments:
+  <CARGO_ARGS>...
+          Arguments for cargo, for example `build --release`
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+```

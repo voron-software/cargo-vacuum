@@ -1,30 +1,79 @@
-use anyhow::anyhow;
-use clap::{ArgGroup, Parser};
-use std::path::PathBuf;
+use clap::{error::ErrorKind, ArgGroup, CommandFactory, Parser};
+use std::{ffi::OsString, path::PathBuf};
 
-const MEGABYTE: u64 = 1024 * 1024;
+use crate::{
+    rules::{parse_size, Rule, Toolchains},
+    sweep::Mode,
+};
 
-pub fn parse() -> Args {
-    SweepArgs::parse().into_args()
+/// Exits if the arguments are invalid or only ask for help.
+pub fn parse() -> Invocation {
+    VacuumArgs::parse()
+        .into_args()
+        .into_invocation()
+        .unwrap_or_else(|e| e.exit())
+}
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq)]
+pub struct Invocation {
+    pub action: Action,
+    pub verbose: u8,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    /// Write the timestamp file
+    Stamp { paths: Vec<PathBuf> },
+    Sweep {
+        projects: Projects,
+        criterion: Criterion,
+        mode: Mode,
+    },
+    /// Run a cargo command and then sweep the current project
+    Run {
+        cargo_args: Vec<OsString>,
+        criterion: Criterion,
+        mode: Mode,
+    },
+}
+
+/// The current dir is meant if there are no paths.
+#[derive(Debug, PartialEq)]
+pub enum Projects {
+    At(Vec<PathBuf>),
+    Below {
+        paths: Vec<PathBuf>,
+        include_hidden: bool,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Criterion {
+    /// Written by `--stamp`
+    TimestampFile,
+    Rule(Rule),
+    /// No criterion was given, so every project has to have rules in its manifest
+    ProjectConfig,
 }
 
 #[derive(Parser)]
 #[command(version, about)]
-pub struct SweepArgs {
+pub struct VacuumArgs {
     #[command(subcommand)]
-    sweep: SweepCommand,
+    command: VacuumCommand,
 }
 
-impl SweepArgs {
+impl VacuumArgs {
     fn into_args(self) -> Args {
-        let SweepCommand::Sweep(args) = self.sweep;
+        let VacuumCommand::Vacuum(args) = self.command;
         args
     }
 }
 
 #[derive(clap::Subcommand)]
-pub enum SweepCommand {
-    Sweep(Args),
+pub enum VacuumCommand {
+    Vacuum(Args),
 }
 
 #[derive(Parser, Debug)]
@@ -32,19 +81,26 @@ pub enum SweepCommand {
 #[command(
     about,
     version,
+    // Would make it impossible to pass a path called `help`.
+    disable_help_subcommand = true,
+    subcommand_precedence_over_arg = true,
+    after_help = "Without an option that selects what to remove, the rules in \
+        `[workspace.metadata.vacuum]` in Cargo.toml are used.",
     group(
         ArgGroup::new("criterion")
-            .required(true)
             .args(["stamp", "file", "all", "time", "installed", "toolchains", "maxsize"])
     )
 )]
 pub struct Args {
+    #[command(subcommand)]
+    wrapper: Option<Wrapper>,
+
     /// Path to check
-    pub path: Vec<PathBuf>,
+    path: Vec<PathBuf>,
 
     /// Dry run which will not delete any files
     #[arg(short, long)]
-    pub dry_run: bool,
+    dry_run: bool,
 
     /// Load timestamp file in the given path, cleaning everything older
     #[arg(short, long)]
@@ -56,7 +112,7 @@ pub struct Args {
             that start with a `.`, `.git` for example is unlikely to include a \
             Cargo project, this flag changes it to look in them"
     )]
-    pub hidden: bool,
+    hidden: bool,
 
     /// Keep only artifacts made by Toolchains currently installed by rustup
     #[arg(short, long)]
@@ -65,12 +121,12 @@ pub struct Args {
     /// Remove oldest artifacts from the target folder until it's smaller than MAXSIZE
     ///
     /// Unit defaults to MB, examples: --maxsize 500, --maxsize 10GB
-    #[arg(short, long, value_name = "MAXSIZE")]
-    maxsize: Option<String>,
+    #[arg(short, long, value_name = "MAXSIZE", value_parser = parse_size)]
+    maxsize: Option<u64>,
 
     /// Apply on all projects below the given path
     #[arg(short, long)]
-    pub recursive: bool,
+    recursive: bool,
 
     /// Store timestamp file at the given path, is used by file option
     #[arg(short, long)]
@@ -90,49 +146,92 @@ pub struct Args {
 
     /// Enable DEBUG logs (use twice for TRACE logs)
     #[arg(short, long, action = clap::ArgAction::Count)]
-    pub verbose: u8,
+    verbose: u8,
+}
+
+#[derive(clap::Subcommand, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+enum Wrapper {
+    /// Run a cargo command, then sweep the current project
+    ///
+    /// Exits with the code of the command, whether or not the sweep succeeds. Give the options
+    /// for the sweep before `run`. To sweep a directory called `run`, pass it as `./run`.
+    Run {
+        /// Arguments for cargo, for example `build --release`
+        #[arg(last = true, required = true, value_name = "CARGO_ARGS")]
+        cargo_args: Vec<OsString>,
+    },
 }
 
 impl Args {
-    // Might fail in case parsing size units fails.
-    pub fn criterion(&self) -> anyhow::Result<Criterion> {
-        Ok(match &self {
-            _ if self.stamp => Criterion::Stamp,
-            _ if self.file => Criterion::File,
-            _ if self.installed => Criterion::Installed,
-            _ if !self.toolchains.is_empty() => Criterion::Toolchains(self.toolchains.clone()),
-            _ if self.all => Criterion::Time(0),
-            Self {
-                time: Some(time), ..
-            } => Criterion::Time(*time),
-            Self {
-                maxsize: Some(size),
-                ..
-            } => {
-                // Try parsing as `human_size::Size` to accept "MB" and "GB" as units
-                // If it fails, fall back to `u64` and use "MB" as the default unit
-
-                let size = size
-                    .parse::<human_size::Size>()
-                    .map(human_size::Size::to_bytes)
-                    .or_else(|_| size.parse::<u64>().map(|size| size * MEGABYTE))
-                    .map_err(|_| anyhow!(format!("Failed to parse size '{size}'")))?;
-
-                Criterion::MaxSize(size)
+    fn into_invocation(self) -> Result<Invocation, clap::Error> {
+        let mode = if self.dry_run {
+            Mode::DryRun
+        } else {
+            Mode::Remove
+        };
+        let criterion = self.criterion();
+        let action = match self.wrapper {
+            Some(Wrapper::Run { cargo_args }) => {
+                let unsupported = [
+                    ("--stamp", self.stamp),
+                    ("--recursive", self.recursive),
+                    ("--hidden", self.hidden),
+                    ("[PATH]...", !self.path.is_empty()),
+                ];
+                if let Some((name, _)) = unsupported.iter().find(|(_, is_given)| *is_given) {
+                    return Err(VacuumArgs::command().error(
+                        ErrorKind::ArgumentConflict,
+                        format!(
+                            "'{name}' cannot be used with 'run', which sweeps the current project"
+                        ),
+                    ));
+                }
+                Action::Run {
+                    cargo_args,
+                    criterion,
+                    mode,
+                }
             }
-            _ => unreachable!("guaranteed by clap ArgGroup"),
+            None if self.stamp => Action::Stamp { paths: self.path },
+            None => Action::Sweep {
+                projects: if self.recursive {
+                    Projects::Below {
+                        paths: self.path,
+                        include_hidden: self.hidden,
+                    }
+                } else {
+                    Projects::At(self.path)
+                },
+                criterion,
+                mode,
+            },
+        };
+        Ok(Invocation {
+            action,
+            verbose: self.verbose,
         })
     }
-}
 
-#[derive(Debug, PartialEq)]
-pub enum Criterion {
-    Stamp,
-    File,
-    Time(u64),
-    Installed,
-    Toolchains(Vec<String>),
-    MaxSize(u64),
+    /// Clap makes sure that there is at most one.
+    fn criterion(&self) -> Criterion {
+        let rule = if self.file {
+            return Criterion::TimestampFile;
+        } else if self.installed {
+            Rule::NotBuiltWith(Toolchains::Installed)
+        } else if !self.toolchains.is_empty() {
+            Rule::NotBuiltWith(Toolchains::Named(self.toolchains.clone()))
+        } else if self.all {
+            Rule::unused_for_days(0)
+        } else if let Some(days) = self.time {
+            Rule::unused_for_days(days)
+        } else if let Some(size) = self.maxsize {
+            Rule::MaxSize(size)
+        } else {
+            return Criterion::ProjectConfig;
+        };
+        Criterion::Rule(rule)
+    }
 }
 
 #[cfg(test)]
@@ -142,45 +241,95 @@ mod tests {
     /// Test helper for splitting arguments and providing them to clap
     fn parse(command: &str) -> Result<Args, clap::Error> {
         let command_args = command.split_whitespace();
-        dbg!(SweepArgs::try_parse_from(command_args).map(SweepArgs::into_args))
+        dbg!(VacuumArgs::try_parse_from(command_args).map(VacuumArgs::into_args))
+    }
+
+    fn action(command: &str) -> Result<Action, ErrorKind> {
+        parse(command)
+            .and_then(Args::into_invocation)
+            .map(|invocation| invocation.action)
+            .map_err(|e| e.kind())
+    }
+
+    #[test]
+    fn test_run() {
+        let run = |cargo_args: &[&str], criterion| {
+            Ok(Action::Run {
+                cargo_args: cargo_args.iter().map(Into::into).collect(),
+                criterion,
+                mode: Mode::Remove,
+            })
+        };
+        assert_eq!(
+            action("cargo vacuum run -- build --release"),
+            run(&["build", "--release"], Criterion::ProjectConfig)
+        );
+        // Only the first separator is ours
+        assert_eq!(
+            action("cargo vacuum --time 0 run -- test -- --nocapture"),
+            run(
+                &["test", "--", "--nocapture"],
+                Criterion::Rule(Rule::unused_for_days(0))
+            )
+        );
+
+        assert_eq!(
+            action("cargo vacuum run"),
+            Err(ErrorKind::MissingRequiredArgument)
+        );
+        for args in ["--stamp", "--recursive", "--hidden", "path"] {
+            assert_eq!(
+                action(&format!("cargo vacuum {args} run -- build")),
+                Err(ErrorKind::ArgumentConflict)
+            );
+        }
+        for path in ["./run", "help"] {
+            assert_eq!(
+                action(&format!("cargo vacuum {path}")),
+                Ok(Action::Sweep {
+                    projects: Projects::At(vec![path.into()]),
+                    criterion: Criterion::ProjectConfig,
+                    mode: Mode::Remove,
+                })
+            );
+        }
     }
 
     #[test]
     fn test_argparsing() {
-        // Argument is required
-        assert!(parse("cargo sweep").is_err());
-        assert!(parse("cargo sweep --installed").is_ok());
-        assert!(parse("cargo sweep --file").is_ok());
-        assert!(parse("cargo sweep --stamp").is_ok());
-        assert!(parse("cargo sweep --all").is_ok());
-        assert!(parse("cargo sweep --time 30").is_ok());
-        assert!(parse("cargo sweep --toolchains SAMPLE_TEXT").is_ok());
-        assert!(parse("cargo sweep --maxsize 100").is_ok());
+        assert!(parse("cargo vacuum").is_ok());
+        assert!(parse("cargo vacuum --installed").is_ok());
+        assert!(parse("cargo vacuum --file").is_ok());
+        assert!(parse("cargo vacuum --stamp").is_ok());
+        assert!(parse("cargo vacuum --all").is_ok());
+        assert!(parse("cargo vacuum --time 30").is_ok());
+        assert!(parse("cargo vacuum --toolchains SAMPLE_TEXT").is_ok());
+        assert!(parse("cargo vacuum --maxsize 100").is_ok());
 
-        assert!(parse("cargo-sweep sweep").is_err());
-        assert!(parse("cargo-sweep sweep --installed").is_ok());
-        assert!(parse("cargo-sweep sweep --file").is_ok());
-        assert!(parse("cargo-sweep sweep --stamp").is_ok());
-        assert!(parse("cargo-sweep sweep --all").is_ok());
-        assert!(parse("cargo-sweep sweep --time 30").is_ok());
-        assert!(parse("cargo-sweep sweep --toolchains SAMPLE_TEXT").is_ok());
-        assert!(parse("cargo-sweep sweep --maxsize 100").is_ok());
+        assert!(parse("cargo-vacuum vacuum").is_ok());
+        assert!(parse("cargo-vacuum vacuum --installed").is_ok());
+        assert!(parse("cargo-vacuum vacuum --file").is_ok());
+        assert!(parse("cargo-vacuum vacuum --stamp").is_ok());
+        assert!(parse("cargo-vacuum vacuum --all").is_ok());
+        assert!(parse("cargo-vacuum vacuum --time 30").is_ok());
+        assert!(parse("cargo-vacuum vacuum --toolchains SAMPLE_TEXT").is_ok());
+        assert!(parse("cargo-vacuum vacuum --maxsize 100").is_ok());
 
         // Argument conflicts
-        assert!(parse("cargo sweep --installed --maxsize 100").is_err());
-        assert!(parse("cargo sweep --file --installed").is_err());
-        assert!(parse("cargo sweep --stamp --file").is_err());
-        assert!(parse("cargo sweep --time 30 --all").is_err());
-        assert!(parse("cargo sweep --time 30 --stamp").is_err());
-        assert!(parse("cargo sweep --toolchains SAMPLE_TEXT --time 30").is_err());
-        assert!(parse("cargo sweep --maxsize 100 --toolchains SAMPLE_TEXT").is_err());
+        assert!(parse("cargo vacuum --installed --maxsize 100").is_err());
+        assert!(parse("cargo vacuum --file --installed").is_err());
+        assert!(parse("cargo vacuum --stamp --file").is_err());
+        assert!(parse("cargo vacuum --time 30 --all").is_err());
+        assert!(parse("cargo vacuum --time 30 --stamp").is_err());
+        assert!(parse("cargo vacuum --toolchains SAMPLE_TEXT --time 30").is_err());
+        assert!(parse("cargo vacuum --maxsize 100 --toolchains SAMPLE_TEXT").is_err());
 
         // Test if comma separated list is parsed correctly
         let args = Args {
             toolchains: ["1", "2", "3"].map(ToString::to_string).to_vec(),
             ..Args::default()
         };
-        assert_eq!(args, parse("cargo sweep --toolchains 1,2,3").unwrap());
+        assert_eq!(args, parse("cargo vacuum --toolchains 1,2,3").unwrap());
     }
 
     #[test]
@@ -198,10 +347,10 @@ mod tests {
         ];
 
         for (input, expected_size) in test_data {
-            let input = format!("cargo-sweep sweep --maxsize {input}");
-            let result = parse(&input).unwrap().criterion().unwrap();
+            let input = format!("cargo-vacuum vacuum --maxsize {input}");
+            let result = parse(&input).unwrap().criterion();
 
-            if result != Criterion::MaxSize(expected_size) {
+            if result != Criterion::Rule(Rule::MaxSize(expected_size)) {
                 panic!(
                     "Test failed.\n\
                      Input: {input}\n\

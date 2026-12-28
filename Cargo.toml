@@ -1,12 +1,13 @@
 [package]
-name = "cargo-sweep"
+name = "cargo-vacuum"
 description = "A tool for cleaning unused build files created by Cargo"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
+rust-version = "1.91"
 authors = ["holmgr <viktor.holmgren@gmail.com>"]
 keywords = ["tool", "cli", "cargo"]
 license = "MIT"
-repository = "https://github.com/holmgr/cargo-sweep"
+repository = "https://github.com/voron-software/cargo-vacuum"
 readme = "README.md"
 categories = ["development-tools::cargo-plugins", "filesystem"]
 
@@ -18,7 +19,7 @@ rustc-stable-hash = "0.1.2"
 anyhow = "1.0.43"
 log = "0.4.6"
 fern = { version = "0.6.2", features = ["colored"] }
-cargo_metadata = "0.9"
+cargo_metadata = "0.23"
 serde = "1.0"
 serde_derive = "1.0"
 serde_json = "1.0"
