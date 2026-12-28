@@ -8,11 +8,11 @@ mod common;
 
 use std::{
     collections::BTreeMap,
-    fs::{File, FileTimes},
+    fs::{self, File, FileTimes},
     time::SystemTime,
 };
 
-use common::{files, units, Layout, Project, DAY, LEGACY_LAYOUT_ENV};
+use common::{files, units, Layout, Project, DAY, LEGACY_LAYOUT_ENV, UNIT_LAYOUT_ENVS};
 use fs_extra::dir::get_size;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
@@ -152,6 +152,67 @@ fn both_layouts_in_one_target_dir() {
         project.dry_run_then_vacuum(args);
 
         assert_eq!(units(&project.target()), BTreeMap::new());
+    }
+}
+
+/// In the legacy layout, a name with a hash at the end stands for one unit. Packages and
+/// binaries can have such a name as well.
+#[test]
+fn package_name_that_ends_like_a_hash() {
+    for (args, remove_legacy) in [
+        (["--time", "7"].as_slice(), true),
+        (&["--installed"], true),
+        (&["--time", "30"], false),
+    ] {
+        let project = Project::new();
+        let [app, dep] = ["app-fedcba9876543210", "dep-0123456789abcdef"];
+        for path in ["Cargo.toml", "dep/Cargo.toml"] {
+            let manifest = fs::read_to_string(project.dir.path().join(path)).unwrap();
+            let manifest = manifest
+                .replace("name = \"app\"", &format!("name = \"{app}\""))
+                .replace("name = \"dep\"", &format!("name = \"{dep}\""))
+                .replace(
+                    "path = \"dep\"",
+                    &format!("path = \"dep\", package = \"{dep}\""),
+                );
+            project.write(path, &manifest);
+        }
+        project.build(&[(LEGACY_LAYOUT_ENV, "1")]);
+        for package in [app, dep] {
+            for unit in project.units_of(package) {
+                assert_eq!(unit.layout, Layout::Legacy);
+                if unit.has_toolchain() {
+                    unit.built_by_unknown_toolchain();
+                }
+                // Last, because looking at the files updates the access time.
+                unit.last_used(10 * DAY);
+            }
+        }
+        project.build(&UNIT_LAYOUT_ENVS);
+        let units = |layout| {
+            let mut units = [project.units_of(app), project.units_of(dep)].concat();
+            units.retain(|unit| unit.layout == layout);
+            units
+        };
+        let new = units(Layout::Unit);
+        assert!(new.len() > 2);
+        assert_ne!(units(Layout::Legacy), []);
+        let binary = project
+            .target()
+            .join("debug")
+            .join(format!("{app}{}", std::env::consts::EXE_SUFFIX));
+        assert!(binary.exists());
+
+        if remove_legacy {
+            project.dry_run_then_vacuum(args);
+            assert!(units(Layout::Legacy).len() < 2);
+        } else {
+            project.vacuum(args, &[]);
+        }
+
+        assert_eq!(units(Layout::Unit), new);
+        assert!(binary.exists());
+        assert!(project.build(&UNIT_LAYOUT_ENVS).is_empty());
     }
 }
 

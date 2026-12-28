@@ -23,6 +23,12 @@ pub const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Makes cargo >= 1.100 produce the legacy layout. Older versions ignore it.
 pub const LEGACY_LAYOUT_ENV: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT";
 
+/// Makes cargo < 1.100 produce the layout with a dir per unit, which is unstable there.
+pub const UNIT_LAYOUT_ENVS: [(&str, &str); 2] = [
+    ("RUSTC_BOOTSTRAP", "1"),
+    ("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true"),
+];
+
 /// `rustc` hash of a toolchain that can't be installed.
 pub const UNKNOWN_RUSTC: u64 = 42;
 
@@ -236,6 +242,15 @@ impl Unit {
                 .unwrap();
             file.set_times(times).unwrap();
         }
+    }
+
+    /// Running a build script is a unit too, but not one that depends on the toolchain.
+    pub fn has_toolchain(&self) -> bool {
+        fs::read_dir(&self.fingerprint_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .any(|path| !fs::read_to_string(path).unwrap().contains("\"rustc\":0,"))
     }
 
     /// Makes the unit look like it was built by a toolchain that is no longer installed.

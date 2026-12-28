@@ -6,10 +6,13 @@
 
 use std::{
     ffi::OsStr,
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-use walkdir::{DirEntry, WalkDir};
+use walkdir::WalkDir;
+
+use crate::fingerprint::hash_from_path_name;
 
 /// Artifacts that can be swept, by the build-dir layout they are stored in.
 #[derive(Debug, PartialEq)]
@@ -39,23 +42,21 @@ pub struct BuildUnit {
 }
 
 impl BuildUnit {
-    fn from_entry(entry: &DirEntry) -> Option<Self> {
-        let is_unit = entry.file_type().is_dir()
-            && is_unit_hash(entry.file_name())
-            && entry
-                .path()
+    fn from_dir(dir: &Path) -> Option<Self> {
+        let is_unit = dir.file_name().is_some_and(is_unit_hash)
+            && dir
                 .ancestors()
                 .nth(2)
                 .and_then(Path::file_name)
                 .is_some_and(|name| name == "build")
-            && match entry.path().join("fingerprint").symlink_metadata() {
+            && match dir.join("fingerprint").symlink_metadata() {
                 Ok(metadata) => metadata.is_dir(),
                 // Everything else fits, so let the sweep report that it can't be read
                 // instead of silently leaving it out.
                 Err(e) => e.kind() == ErrorKind::PermissionDenied,
             };
         is_unit.then(|| Self {
-            dir: entry.path().to_owned(),
+            dir: dir.to_owned(),
         })
     }
 
@@ -78,6 +79,28 @@ fn is_unit_hash(name: &OsStr) -> bool {
         .is_some_and(|name| name.len() == 16 && name.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// Whether this is a `<profile>/build/<package>` with units in it. The name does not tell: that
+/// of a package can end like the `<profile>/build/<package>-<hash>` of a legacy build script.
+/// Cargo never puts anything that looks like a unit directly into the latter.
+pub fn is_package_dir(dir: &Path) -> bool {
+    // If it can't be read it can't be removed either, whatever it is.
+    fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.any(|entry| entry.is_ok_and(|entry| BuildUnit::from_dir(&entry.path()).is_some()))
+    })
+}
+
+/// Whether this is a `<profile>/build/<package>-<hash>` in the legacy layout.
+fn is_legacy_build_script_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| hash_from_path_name(name).is_some())
+        && dir.parent().is_some_and(|parent| {
+            parent.file_name().is_some_and(|name| name == "build")
+                && parent.with_file_name(".fingerprint").is_dir()
+        })
+        && !is_package_dir(dir)
+}
+
 pub fn find_artifacts(dir: &Path) -> impl Iterator<Item = Artifacts> {
     let mut entries = WalkDir::new(dir).min_depth(1).into_iter();
     std::iter::from_fn(move || loop {
@@ -89,7 +112,16 @@ pub fn find_artifacts(dir: &Path) -> impl Iterator<Item = Artifacts> {
                 fingerprint_dir: entry.into_path(),
             });
         }
-        if let Some(unit) = BuildUnit::from_entry(&entry) {
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        if is_legacy_build_script_dir(entry.path()) {
+            // Same as for units below. It is removed together with the rest of its profile's
+            // files that have the same hash.
+            entries.skip_current_dir();
+            continue;
+        }
+        if let Some(unit) = BuildUnit::from_dir(entry.path()) {
             // A unit is only valid as a whole. Build scripts can put anything into it,
             // including things that look like artifacts.
             entries.skip_current_dir();
@@ -102,7 +134,6 @@ pub fn find_artifacts(dir: &Path) -> impl Iterator<Item = Artifacts> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use std::fs;
     use tempfile::tempdir;
 
     const HASH: &str = "0123456789abcdef";
@@ -171,6 +202,32 @@ mod tests {
                 &format!("debug/build/foo/{HASH}/out/debug/build/bar/{HASH}/fingerprint"),
             ]),
             [unit(format!("debug/build/foo/{HASH}"))]
+        );
+    }
+
+    #[test]
+    fn does_not_look_inside_legacy_build_script_output() {
+        assert_eq!(
+            find(&[
+                "debug/.fingerprint",
+                &format!("debug/build/foo-{HASH}/out/debug/.fingerprint"),
+                &format!("debug/build/foo-{HASH}/out/debug/build/bar/{HASH}/fingerprint"),
+            ]),
+            [legacy("debug/.fingerprint")]
+        );
+    }
+
+    #[test]
+    fn finds_units_of_a_package_that_is_named_like_a_legacy_unit() {
+        assert_eq!(
+            find(&[
+                "debug/.fingerprint",
+                &format!("debug/build/foo-{HASH}/{HASH}/fingerprint"),
+            ]),
+            [
+                legacy("debug/.fingerprint"),
+                unit(format!("debug/build/foo-{HASH}/{HASH}")),
+            ]
         );
     }
 
